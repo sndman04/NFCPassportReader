@@ -2,11 +2,22 @@
 """Extract CSCA certificates from an independently authenticated master list."""
 import base64
 import binascii
+import hashlib
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+
+
+MAX_MASTER_LIST_BYTES = 16 * 1024 * 1024
+MAX_CERTIFICATE_BYTES = 1024 * 1024
+MAX_LDIF_LINE_BYTES = 24 * 1024 * 1024
+MAX_LDIF_BYTES = 512 * 1024 * 1024
+MAX_LISTS = 2048
+MAX_DISTINCT_CERTIFICATES = 16384
+MAX_BUNDLE_BYTES = 32 * 1024 * 1024
+OPENSSL_TIMEOUT_SECONDS = 30
 
 
 class ExtractionError(ValueError):
@@ -15,7 +26,11 @@ class ExtractionError(ValueError):
 
 def read_master_lists(path):
     if path.suffix.lower() == ".ml":
-        yield path.read_bytes()
+        with path.open("rb") as stream:
+            content = stream.read(MAX_MASTER_LIST_BYTES + 1)
+        if len(content) > MAX_MASTER_LIST_BYTES:
+            raise ExtractionError("Master list exceeds the size limit.")
+        yield content
         return
     if path.suffix.lower() != ".ldif":
         raise ExtractionError("Expected an LDIF or ML file.")
@@ -31,19 +46,30 @@ def read_master_lists(path):
 
 def unfolded_lines(stream):
     # RFC 2849 permits a fold anywhere in a nonempty line, including its name.
-    fragments = []
-    for physical in stream:
+    logical = bytearray()
+    total = 0
+    while True:
+        physical = stream.readline(MAX_LDIF_LINE_BYTES + 3)  # allow CRLF
+        if not physical:
+            break
+        total += len(physical)
+        if total > MAX_LDIF_BYTES:
+            raise ExtractionError("LDIF exceeds the file size limit.")
         line = physical.rstrip(b"\r\n")
+        if len(line) > MAX_LDIF_LINE_BYTES or len(physical) - len(line) > 2:
+            raise ExtractionError("Invalid or oversized LDIF line.")
         if line.startswith(b" "):
-            if not fragments:
+            if not logical:
                 raise ExtractionError("Invalid LDIF continuation.")
-            fragments.append(line[1:])
+            if len(logical) + len(line) - 1 > MAX_LDIF_LINE_BYTES:
+                raise ExtractionError("LDIF line exceeds the size limit.")
+            logical.extend(line[1:])
         else:
-            if fragments:
-                yield b"".join(fragments)
-            fragments = [line] if line else []
-    if fragments:
-        yield b"".join(fragments)
+            if logical:
+                yield bytes(logical)
+            logical = bytearray(line)
+    if logical:
+        yield bytes(logical)
 
 
 def decode_content(encoded):
@@ -53,11 +79,17 @@ def decode_content(encoded):
         raise ExtractionError("Invalid base64 master-list content.") from None
     if not content:
         raise ExtractionError("Empty master-list attribute.")
+    if len(content) > MAX_MASTER_LIST_BYTES:
+        raise ExtractionError("Master list exceeds the size limit.")
     return content
 
 
 def openssl(arguments, data):
-    result = subprocess.run(["openssl", *arguments], input=data, capture_output=True)
+    try:
+        result = subprocess.run(["openssl", *arguments], input=data, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=OPENSSL_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise ExtractionError("OpenSSL exceeded the processing time limit.") from None
     if result.returncode or not result.stdout:
         raise ExtractionError("OpenSSL could not verify or decode the master list.")
     return result.stdout
@@ -137,6 +169,67 @@ def check_master_list_content_type(cms):
         check_signer_content_type(cms, signer, offset)
 
 
+def csca_authorization_extensions(cert):
+    # Read the two CA authorization extensions from the TBSCertificate. OpenSSL
+    # decodes the full X.509 object before we publish it. A link CA can have a
+    # different issuer, so self-signature is deliberately not a condition here.
+    start, end = der_element(cert, 0, len(cert), 0x30)
+    offset, tbs_end = der_element(cert, start, end, 0x30)
+    version, offset = der_element(cert, offset, tbs_end, 0xA0)
+    if cert[version:offset] != b"\x02\x01\x02":
+        raise ExtractionError("Expected a version 3 CA certificate.")
+    # Serial, signature, issuer, validity, subject, subjectPublicKeyInfo.
+    for tag in (0x02, 0x30, 0x30, 0x30, 0x30, 0x30):
+        _, offset = der_element(cert, offset, tbs_end, tag)
+    for tag in (0x81, 0x82):  # optional issuerUniqueID, subjectUniqueID
+        if offset < tbs_end and cert[offset] == tag:
+            _, offset = der_element(cert, offset, tbs_end, tag)
+    wrapper, wrapper_end = der_element(cert, offset, tbs_end, 0xA3)
+    offset, extensions_end = der_element(cert, wrapper, wrapper_end, 0x30)
+    if extensions_end != wrapper_end or wrapper_end != tbs_end:
+        raise ExtractionError("Invalid certificate extensions.")
+
+    basic_constraints = b"\x55\x1d\x13"
+    key_usage = b"\x55\x1d\x0f"
+    required = {}
+    while offset < extensions_end:
+        extension, offset = der_element(cert, offset, extensions_end, 0x30)
+        oid, field = der_element(cert, extension, offset, 0x06)
+        identifier = cert[oid:field]
+        if identifier not in (basic_constraints, key_usage):
+            continue
+        if field < offset and cert[field] == 0x01:
+            flag, field = der_element(cert, field, offset, 0x01)
+            if cert[flag:field] != b"\xff":
+                raise ExtractionError("Invalid certificate extension criticality.")
+        value, after_value = der_element(cert, field, offset, 0x04)
+        if after_value != offset or identifier in required:
+            raise ExtractionError("Invalid or duplicate certificate authorization extension.")
+        required[identifier] = cert[value:after_value]
+
+    if basic_constraints not in required or key_usage not in required:
+        raise ExtractionError("Missing certificate authorization extensions.")
+    return required[basic_constraints], required[key_usage]
+
+
+def check_csca_usage(cert):
+    constraints, usage = csca_authorization_extensions(cert)
+    start, end = der_element(constraints, 0, len(constraints), 0x30)
+    flag, after_ca = der_element(constraints, start, end, 0x01)
+    if constraints[flag:after_ca] != b"\xff" or end != len(constraints):
+        raise ExtractionError("Expected a CA certificate.")
+    if after_ca < end:
+        length, after_length = der_element(constraints, after_ca, end, 0x02)
+        if (length == after_length or after_length != end or constraints[length] & 0x80
+                or (after_length - length > 1 and constraints[length] == 0 and constraints[length + 1] < 128)):
+            raise ExtractionError("Invalid CA path length constraint.")
+
+    start, end = der_element(usage, 0, len(usage), 0x03)
+    if (end != len(usage) or end - start not in (2, 3) or usage[start] > 7
+            or usage[-1] & ((1 << usage[start]) - 1) or not usage[start + 1] & 0x04):
+        raise ExtractionError("Expected certificate-signing key usage.")
+
+
 def certificates(master_list):
     # -noverify skips signer chain building. The operator authenticates the
     # source separately. OpenSSL still checks the CMS signature and content.
@@ -151,30 +244,46 @@ def certificates(master_list):
     offset = first
     while offset < end:
         _, after_cert = der_element(data, offset, end, 0x30)
-        yield openssl(["x509", "-inform", "DER", "-outform", "PEM"], data[offset:after_cert])
+        if after_cert - offset > MAX_CERTIFICATE_BYTES:
+            raise ExtractionError("Certificate exceeds the size limit.")
+        yield data[offset:after_cert]
         offset = after_cert
 
 
 def extract(path, destination):
-    unique = set()
+    seen_der = set()
+    seen_pem = set()
     # Publish a complete bundle in one rename, including when input is invalid
     # late in a multi-list file or another extraction runs concurrently.
     output = tempfile.NamedTemporaryFile(dir=destination.parent, delete=False)
     temporary = Path(output.name)
     try:
         with output:
-            for master_list in read_master_lists(path):
-                for pem in certificates(master_list):
-                    if pem not in unique:
+            for index, master_list in enumerate(read_master_lists(path)):
+                if index >= MAX_LISTS:
+                    raise ExtractionError("Too many master lists.")
+                for certificate in certificates(master_list):
+                    fingerprint = hashlib.sha256(certificate).digest()
+                    if fingerprint in seen_der:
+                        continue
+                    if len(seen_der) >= MAX_DISTINCT_CERTIFICATES:
+                        raise ExtractionError("Too many distinct certificates.")
+                    check_csca_usage(certificate)
+                    pem = openssl(["x509", "-inform", "DER", "-outform", "PEM"], certificate)
+                    seen_der.add(fingerprint)
+                    pem_fingerprint = hashlib.sha256(pem).digest()
+                    if pem_fingerprint not in seen_pem:
+                        if output.tell() + len(pem) > MAX_BUNDLE_BYTES:
+                            raise ExtractionError("Certificate bundle exceeds the size limit.")
                         output.write(pem)
-                        unique.add(pem)
-        if not unique:
+                        seen_pem.add(pem_fingerprint)
+        if not seen_pem:
             raise ExtractionError("No CSCA certificates found.")
         os.replace(temporary, destination)
     finally:
         if temporary.exists():
             temporary.unlink()
-    return len(unique)
+    return len(seen_pem)
 
 
 if __name__ == "__main__":

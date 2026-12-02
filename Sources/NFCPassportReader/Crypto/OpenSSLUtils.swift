@@ -368,6 +368,13 @@ class OpenSSLUtils {
         }
 
         X509_STORE_set_verify_cb(store) { (ok, ctx) -> Int32 in
+            // A CSCA link may terminate the path, but the document signer
+            // must have a distinct issuer, even when supplied in the PEM file.
+            if ok == 1, X509_STORE_CTX_get_error_depth(ctx) == 0,
+               OpenSSLUtils.sk_X509_num(X509_STORE_CTX_get0_chain(ctx)) < 2 {
+                X509_STORE_CTX_set_error(ctx, X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY)
+                return 0
+            }
             let certError = X509_STORE_CTX_get_error(ctx)
             if ok == 0 && certError == X509_V_ERR_EC_KEY_EXPLICIT_PARAMS {
                 X509_STORE_CTX_set_error(ctx, X509_V_OK)

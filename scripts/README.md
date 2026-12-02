@@ -39,7 +39,11 @@ python extract.py [Country master list.ml|ICAO LDIF file]
 
 The extractor accepts ordinary and `binary` LDIF master-list attributes, including line folds in attribute names, delimiters and base64 values. It requires CMS SignedData version 3 and the ICAO CSCA master-list content type (`2.23.136.1.1.2`) in the envelope and each signer’s authenticated attributes, verifies each CMS signature, validates the version-0 CSCA master-list structure, and writes each distinct certificate once. Authenticate the source independently before importing it. CMS signature verification here does not establish trust in the master-list signer.
 
+Each certificate in the signed list must explicitly assert CA authority in Basic Constraints and permit certificate signing in Key Usage. This accepts CSCA link certificates. A signed list containing an end-entity certificate fails as a whole. [ICAO Doc 9303 Part 12, certificate profiles](https://www.icao.int/sites/default/files/publications/DocSeries/9303_p12_cons_en.pdf#page=36)
+
 A successful run replaces `masterList.pem` in the current directory. Any invalid list or certificate, or an input with no lists, produces a nonzero exit and preserves an existing output file. The CLI reports counts or a short error without certificate metadata. Run `python3 -B Tests/Tools/test_extract.py` from the repository root for the synthetic CLI tests.
+
+The importer accepts up to 512 MiB per LDIF, 24 MiB per unfolded line, 16 MiB per signed master list, and 2,048 lists per import. It allows up to 16,384 distinct certificate encodings of up to 1 MiB each and 32 MiB of output. It verifies every signed list, reuses conversions for identical certificates, and gives each OpenSSL invocation 30 seconds. Exceeding a limit aborts the import and preserves the previous bundle.
 
 This can then be imported into the NFCPassportReader app and used to verify an e-passport using Passive Authentication.
 

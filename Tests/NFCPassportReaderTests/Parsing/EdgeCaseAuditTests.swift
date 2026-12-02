@@ -75,6 +75,19 @@ final class EdgeCaseAuditTests: XCTestCase {
         }
     }
 
+    func testCardSecurityRequiresAnIssuerEvenIfTheBundleContainsTheSigner() throws {
+        let corpus = try load()
+        let bytes = hexRepToBin(try XCTUnwrap(corpus.cardSecurity["security_object"]).data)
+        let signer = try XCTUnwrap(OpenSSLUtils.getCMSSignerCertificates(Data(bytes)).first)
+        let bundle = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: bundle) }
+        try Data(signer.certToPEM().utf8).write(to: bundle)
+        let card = try CardSecurity(bytes)
+        XCTAssertThrowsError(try card.verifySignature(trustedCertificatesURL: bundle))
+        XCTAssertFalse(card.signatureVerified)
+        XCTAssertFalse(card.signerTrusted)
+    }
+
     func testNestedASN1PayloadDoesNotMultiplyRetainedMemoryByDepth() throws {
         var bytes = wrapDO(b: 4, arr: [UInt8](repeating: 0xA5, count: 2 * 1024 * 1024))
         for _ in 0..<60 { bytes = wrapDO(b: 0x30, arr: bytes) }

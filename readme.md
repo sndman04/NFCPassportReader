@@ -271,6 +271,8 @@ Passive Authentication is now part of the main library and can be used to ensure
 
 It requires a set of CSCA certificates in PEM format from a master list, either from a country that publishes its master list or from the ICAO PKD repository. See `scripts/README.md` for helper-script notes.
 
+For both SOD and EF.CardSecurity, a trusted signer needs a certificate chain with a distinct issuing CA. A locally trusted CSCA link certificate can terminate that chain. If a manually built PEM contains a document signer as its own trust anchor, replace that entry with the issuing CSCA from an authenticated master list.
+
 The LDS Security Object hash list is parsed directly from DER, so all DG1-DG16 hash entries can be checked without relying on OpenSSL text-dump formatting. SOD signature verification tries the configured verifier first and then the alternate CMS/manual verifier before falling back to unsigned encapsulated-content extraction for data-group hash comparison. In that fallback case the signature status remains failed while data-group hash status can still report whether the read groups match the SOD. Minimal scan profiles verify the groups they read; they do not prove that unread optional groups match their SOD hashes.
 
 When no master list is supplied, signer-chain trust is not checked rather than failed. Apps should present that as an incomplete trust-anchor configuration, not as evidence that the passport or chip data is bad.
