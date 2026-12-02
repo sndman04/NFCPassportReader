@@ -647,6 +647,48 @@ final class DataGroupParsingTests: XCTestCase {
         }
     }
 
+    func testPaddedJPEG2000InsideDeclaredLegacyFacialRecordDecodes() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "face-profiles", withExtension: "json", subdirectory: "Fixtures"))
+        let profiles = try JSONDecoder().decode([String: ISO39794FaceTests.Profile].self, from: Data(contentsOf: url))
+        let profile = try XCTUnwrap(profiles["jpeg2000_lossless"])
+        let source = try DataGroup2(hexRepToBin(profile.dg2))
+        // The source portrait is a generated 16 x 20 solid rectangle.
+        for padding in [0, 4, 16] {
+            let bytes = source.imageData + Array(repeating: UInt8(0), count: padding)
+            let group = try DataGroup2(dataGroup2Fixture(imageDataType: 1, imageBytes: bytes))
+            let image = try XCTUnwrap(group.getImage()?.preparingForDisplay()?.cgImage)
+            XCTAssertEqual(image.width, 16)
+            XCTAssertEqual(image.height, 20)
+            let result = try XCTUnwrap(PassportChipImageResult(dataGroup: group, photoPolicy: .read))
+            XCTAssertEqual(result.format, .jpeg2000)
+            XCTAssertTrue(result.data.elementsEqual(source.imageData))
+            XCTAssertTrue(group.body.suffix(bytes.count).elementsEqual(bytes))
+            XCTAssertNil(PassportChipImageResult(dataGroup: group, photoPolicy: .skip))
+        }
+    }
+
+    func testJP2PaddingPreservesFollowingBoxesAndAmbiguousBoundaries() throws {
+        let signature: [UInt8] = [0, 0, 0, 12, 0x6A, 0x50, 0x20, 0x20, 13, 10, 0x87, 10]
+        let codestream: [UInt8] = [0, 0, 0, 1, 0x6A, 0x70, 0x32, 0x63, 0, 0, 0, 0, 0, 0, 0, 18, 0xFF, 0xD9]
+        let trailingBox: [UInt8] = [0, 0, 0, 9, 0x66, 0x72, 0x65, 0x65, 0]
+        let valid = signature + codestream + trailingBox
+        let padded = try DataGroup2(dataGroup2Fixture(imageBytes: valid + [0, 0]))
+        XCTAssertTrue(padded.imageData == valid)
+
+        var invalidSignature = valid + [0, 0]
+        invalidSignature[11] = 0
+        let unchanged = try DataGroup2(dataGroup2Fixture(imageBytes: invalidSignature))
+        XCTAssertTrue(unchanged.imageData == invalidSignature)
+
+        let toEOF: [UInt8] = [0, 0, 0, 0, 0x66, 0x72, 0x65, 0x65, 0]
+        let oversized: [UInt8] = [0, 0, 0, 1, 0x66, 0x72, 0x65, 0x65] + Array(repeating: 255, count: 8) + [0]
+        for tail in [toEOF, oversized, [1, 0], [0, 0, 0, 1, 1, 0, 0, 0]] {
+            let original = valid + tail
+            let group = try DataGroup2(dataGroup2Fixture(imageBytes: original))
+            XCTAssertTrue(group.imageData == original)
+        }
+    }
+
     func testDataGroup2RejectsUndeclaredTrailingBytesBeforeRetainingImage() throws {
         let baselineImage = [UInt8]([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46])
         let validDG2 = try dataGroup2Fixture(imageBytes: baselineImage)

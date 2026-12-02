@@ -37,7 +37,9 @@ python extract.py [Country master list.ml|ICAO LDIF file]
     python extract.py icaopkd-002-ml-000119.ldif
 
 
-It will run through the masterlist(s) contained within the file and you should end up with a new masterList.pem file which is a concatenation of all the unique certificates.
+The extractor accepts ordinary and `binary` LDIF master-list attributes, including folded base64 values. It verifies each CMS signature, validates the version-0 CSCA master-list structure, and writes each distinct certificate once. Authenticate the source independently before importing it. CMS signature verification here does not establish trust in the master-list signer.
+
+A successful run replaces `masterList.pem` in the current directory. Any invalid list or certificate, or an input with no lists, produces a nonzero exit and preserves an existing output file. The CLI reports counts or a short error without certificate metadata. Run `python3 -B Tests/Tools/test_extract.py` from the repository root for the synthetic CLI tests.
 
 This can then be imported into the NFCPassportReader app and used to verify an e-passport using Passive Authentication.
 

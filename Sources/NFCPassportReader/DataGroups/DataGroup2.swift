@@ -17,6 +17,7 @@ class DataGroup2 : DataGroup {
     private static let maxFeaturePoints = 10_000
     private static let jpegHeader: [UInt8] = [0xff, 0xd8, 0xff]
     private static let jpeg2000BitmapHeader: [UInt8] = [0x00, 0x00, 0x00, 0x0c, 0x6a, 0x50, 0x20, 0x20, 0x0d, 0x0a]
+    private static let jp2SignatureBox = jpeg2000BitmapHeader + [0x87, 0x0A]
     private static let jpeg2000CodestreamBitmapHeader: [UInt8] = [0xff, 0x4f, 0xff, 0x51]
 
     public private(set) var nrImages : Int = 0
@@ -295,7 +296,7 @@ class DataGroup2 : DataGroup {
             sourceType: parsedSourceType,
             deviceType: parsedDeviceType,
             quality: parsedQuality,
-            imageData: Array(imageBytes)
+            imageData: Array(Self.removingJP2Padding(imageBytes))
         )
     }
 
@@ -324,6 +325,39 @@ class DataGroup2 : DataGroup {
             imageData = record.imageData
         }
         imageDataItems.append(record.imageData)
+    }
+
+    /// Some legacy records count trailing zero padding in their image length.
+    /// Only remove it at a JP2 box boundary after a complete codestream box.
+    /// All offsets here are within the already validated facial record.
+    private static func removingJP2Padding(_ bytes: ArraySlice<UInt8>) -> ArraySlice<UInt8> {
+        guard bytes.last == 0, bytes.starts(with: jp2SignatureBox) else { return bytes }
+        var offset = bytes.startIndex
+        var sawCodestream = false
+        while offset < bytes.endIndex {
+            let remaining = bytes.endIndex - offset
+            if remaining < 8 || bytes[offset..<offset + 8].allSatisfy({ $0 == 0 }) {
+                if sawCodestream && bytes[offset...].allSatisfy({ $0 == 0 }) {
+                    return bytes[..<offset]
+                }
+                return bytes
+            }
+
+            var length = UInt64(binToInt(bytes[offset..<offset + 4]))
+            var headerLength = 8
+            if length == 0 { return bytes } // A box that extends to EOF owns the remaining bytes.
+            if length == 1 {
+                headerLength = 16
+                guard remaining >= headerLength else { return bytes }
+                length = bytes[offset + 8..<offset + 16].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+            }
+            guard length >= UInt64(headerLength), length <= UInt64(remaining) else { return bytes }
+            if bytes[offset + 4..<offset + 8].elementsEqual([0x6A, 0x70, 0x32, 0x63]) {
+                sawCodestream = true
+            }
+            offset += Int(length)
+        }
+        return bytes
     }
 
     private func readInteger(from data: [UInt8], offset: inout Int, byteCount: Int) throws -> Int {

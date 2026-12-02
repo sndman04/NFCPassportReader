@@ -8,6 +8,8 @@ DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 export DEVELOPER_DIR
 IOS_TEST_DESTINATION="${IOS_TEST_DESTINATION:-platform=iOS Simulator,name=iPhone 17,OS=26.5}"
 
+python3 -B Tests/Tools/test_extract.py
+
 xcodebuild -scheme NFCPassportReader -destination generic/platform=iOS build
 xcodebuild -scheme NFCPassportReader -destination generic/platform=iOS build-for-testing
 xcodebuild test -scheme NFCPassportReader -destination "$IOS_TEST_DESTINATION"

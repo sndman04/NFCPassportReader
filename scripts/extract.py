@@ -1,197 +1,128 @@
-#!/usr/bin/env python
-import os
-import sys
+#!/usr/bin/env python3
+"""Extract CSCA certificates from an independently authenticated master list."""
 import base64
+import binascii
+import os
+from pathlib import Path
 import subprocess
-import re
-
-fingerprints = []
-totalCerts = 0
-certNr = 1
-
-def main( filename ):
-    global certNr
-
-    # First, make sure that the version of openssl we are using supports the cms command
-    # the version supplied with OS X doesn't - you would need to get a different one in this case
-    # e.g. through Homebrew
-    out, err = execute( "openssl cms" )
-    if err.decode().find( "'cms' is an invalid command" ) != -1:
-       print( "The version of OpenSSL you are using doesn't support the CMS command" )
-       print( "You need to get a version that does (e.g. from Homebrew)" )
-       exit( 1 )
+import sys
+import tempfile
 
 
-    # remove old master list
-    if os.path.exists( "masterList.pem" ):
-        os.remove( "masterList.pem" )
-
-    # Identify Type of file - either LDIF or MasterList (CMS)
-    if filename.lower().endswith( ".ldif" ):
-        # Read and parse LDIF File
-        (cns,masterLists) = readAndExtractLDIFFile( filename )
-    elif filename.lower().endswith( ".ml" ):
-        masterLists = readInMasterListFile( filename )
-        cns = ["MasterList ml file"]
-
-    print( f"Read in {len(masterLists)} masterlist files" )
-    print( f"Read in {cns} CNS" )
-
-    for index, ml in enumerate(masterLists):
-        certNr = 1
-        print( "-----------------------------------" )
-        print(f"Verifying and extracting MasterList {index} - {cns[index]}")
-        try:
-            extractCertsFromMasterlist( ml )
-        except Exception as e:
-            print( "Error extracting certs from masterlist") 
-            print( "Skipping this masterlist - certs from this list will not be included.")
-
-    print( "====================================" )
-    print( f"Created MasterList.pem containing {totalCerts} certificates")
+class ExtractionError(ValueError):
+    """A high-level diagnostic safe to display on the command line."""
 
 
-def readAndExtractLDIFFile( file ):
-    
-    adding = False
-    certs = []
-    cns = []
-    cn = ""
-    with open(file, "r") as inf:
-        cert = ""
-        for line in inf:
-            if line.startswith( "cn: "):
-                cn = line[4:]
-            elif line.startswith( "pkdMasterListContent:: "):
-                cert = line[23:]
-                adding = True
-            elif not line.startswith(" ") and adding == True:
-                adding = False
-                certs.append( cert )
-                cns.append( cn )
-                cert = ""
-            elif adding == True:
-                cert += line
-        if cert != "":
-            certs.append( cert )
-            cns.append( cn )
+def read_master_lists(path):
+    if path.suffix.lower() == ".ml":
+        yield path.read_bytes()
+        return
+    if path.suffix.lower() != ".ldif":
+        raise ExtractionError("Expected an LDIF or ML file.")
 
-    print( f"Read {len(certs)} certs" )
-    masterLists = []
-    for index, cert in enumerate(certs):
-        data = base64.b64decode(cert)
-        masterLists.append( data )
+    # RFC 2849 continuations remove exactly the initial folding space.
+    fragments = []
+    with path.open("rb") as stream:
+        for line in stream:
+            line = line.rstrip(b"\r\n")
+            if line.startswith(b" "):
+                if fragments:
+                    fragments.append(line[1:])
+                continue
+            if fragments:
+                yield decode_content(fragments)
+                fragments = []
+            attribute, separator, value = line.partition(b":")
+            if attribute.lower() in (b"pkdmasterlistcontent", b"pkdmasterlistcontent;binary"):
+                if separator != b":" or not value.startswith(b":"):
+                    raise ExtractionError("Expected a base64 master-list attribute.")
+                fragments = [value[1:].lstrip(b" ")]
+        if fragments:
+            yield decode_content(fragments)
 
-    return (cns,masterLists)
 
-def readInMasterListFile( file ):
-    with open(file, "rb") as inf:
-        data = inf.read()
-
-    return [data]
-
-def extractCertsFromMasterlist( masterList ):
-    global totalCerts
-
-    # Run openssl cms to verify and extract the signed data
-    cmd = f"openssl cms -inform der -noverify -verify"
-    (signedData, err) = execute( cmd, masterList )
-
-    err = err.decode("utf8").strip().replace("CMS ", "")
-
-    if err != "Verification successful":
-        print( f"[{err.decode('utf8')}]" )
-        raise Exception( "Verification of Masterlist data failed" )
-
-    print( "MasterList Verification successful" )
-
-    certList = extractPEMCertificates( signedData )
-
-    print( "Removing duplicates")
-    uniqueCerts = [x for x in certList if uniqueHash(x)]
-
-    print( f"Removed {len(certList)-len(uniqueCerts)} duplicate certificates")
-    totalCerts += len(uniqueCerts)
-
-    # Append to masterList.pem
-    with open("masterList.pem", "ab") as f:
-        for c in uniqueCerts:
-            f.write(c)
-            
-def extractPEMCertificates( signedData ):
-    global certNr 
-    print( "Extracting all certificates from payload" )
-    cmd = f"openssl asn1parse -inform der -i"
-    (data, err) = execute( cmd, signedData )
-
-    lines = data.decode("utf8").strip().split( "\n" )
-    valid = False
-    certs = []
-
-    certCount = len([i for i in lines if "d=2" in i]) 
-    for line in lines:
-        if re.search( r":d=1", line ):
-            valid = False
-        if re.search( r"d=1.*SET", line ):
-            valid = True
-        if re.search( r"d=2", line ) and valid:
-            # Parse line
-            match = re.search( r"^ *([0-9]*).*hl= *([0-9]*).*l= *([0-9]*).*", line)
-            if match:
-                print( f"Extracting cert {certNr} of {certCount}", end="\r" )
-                certNr += 1
-                offset = int(match.group(1))
-                header_len = int(match.group(2))
-                octet_len = int(match.group(3))
-
-                # Extract PEM certificate
-                data = signedData[offset : offset+header_len+octet_len]
-                (cert,err) = execute( f"openssl x509 -inform der -outform pem", data )
-                certs.append(cert)
-            else:
-                print( "Failed match")
-                
-    print( f"\nExtracted {len(certs)} certs")
-    return certs
-
-def uniqueHash( cert ):
-    (data,err) = execute( "openssl x509 -hash -fingerprint -inform PEM -noout", cert )
-    items = data.decode("utf8").split("\n")
-    hash = items[0].strip()
-    fingerprint = items[1].strip()
-    if fingerprint not in fingerprints:
-        fingerprints.append( fingerprint )
-        return True
-
-    #print( f"Found duplicate hash - {hash}")
-    return False
-
-def writeToDisk(name, data):
-    with open( name, "wb" ) as f:
-        f.write(data)
-
-def removeFromDisk(name):
+def decode_content(fragments):
     try:
-        os.remove(name)
-    except:
-        pass
+        content = base64.b64decode(b"".join(fragments), validate=True)
+    except binascii.Error:
+        raise ExtractionError("Invalid base64 master-list content.") from None
+    if not content:
+        raise ExtractionError("Empty master-list attribute.")
+    return content
 
-def execute(cmd, data = None, empty=False):
-    res = subprocess.Popen(cmd, shell=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if data != None:
-        res.stdin.write(data)
-        res.stdin.close()
-    out = res.stdout.read()
-    err = res.stderr.read()
 
-    return (out, err)
+def openssl(arguments, data):
+    result = subprocess.run(["openssl", *arguments], input=data, capture_output=True)
+    if result.returncode or not result.stdout:
+        raise ExtractionError("OpenSSL could not verify or decode the master list.")
+    return result.stdout
+
+
+def der_element(data, offset, end, tag):
+    """Read the bounds of one definite-length DER element in its parent."""
+    if offset + 2 > end or data[offset] != tag:
+        raise ExtractionError("Invalid master-list structure.")
+    length = data[offset + 1]
+    start = offset + 2
+    if length >= 128:
+        count = length & 127
+        if count == 0 or start + count > end or data[start] == 0:
+            raise ExtractionError("Invalid master-list length.")
+        length = int.from_bytes(data[start:start + count], "big")
+        if length < 128:
+            raise ExtractionError("Noncanonical master-list length.")
+        start += count
+    if length > end - start:
+        raise ExtractionError("Truncated master-list element.")
+    return start, start + length
+
+
+def certificates(master_list):
+    # -noverify skips signer chain building. The operator authenticates the
+    # source separately. OpenSSL still checks the CMS signature and content.
+    data = openssl(["cms", "-verify", "-noverify", "-binary", "-inform", "DER"], master_list)
+    # ICAO CscaMasterList ::= SEQUENCE { version INTEGER (0), certList SET OF Certificate }
+    start, end = der_element(data, 0, len(data), 0x30)
+    version, after_version = der_element(data, start, end, 0x02)
+    first, after_set = der_element(data, after_version, end, 0x31)
+    if end != len(data) or data[version:after_version] != b"\0" or after_set != end or first == end:
+        raise ExtractionError("Invalid or empty CSCA master list.")
+    offset = first
+    while offset < end:
+        _, after_cert = der_element(data, offset, end, 0x30)
+        yield openssl(["x509", "-inform", "DER", "-outform", "PEM"], data[offset:after_cert])
+        offset = after_cert
+
+
+def extract(path, destination):
+    unique = set()
+    # Publish a complete bundle in one rename, including when input is invalid
+    # late in a multi-list file or another extraction runs concurrently.
+    output = tempfile.NamedTemporaryFile(dir=destination.parent, delete=False)
+    temporary = Path(output.name)
+    try:
+        with output:
+            for master_list in read_master_lists(path):
+                for pem in certificates(master_list):
+                    if pem not in unique:
+                        output.write(pem)
+                        unique.add(pem)
+        if not unique:
+            raise ExtractionError("No CSCA certificates found.")
+        os.replace(temporary, destination)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+    return len(unique)
+
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        print( "Invalid number of parameters: ")
-        print( "" )
-        print( "Usage - python extract.py [masterlist ml file|icao ldif file]")
-        print( "" )
-        exit(1)
-
-    main( sys.argv[1] )
+        sys.exit("Usage: python3 extract.py <country.ml or master-lists.ldif>")
+    try:
+        count = extract(Path(sys.argv[1]), Path("masterList.pem"))
+    except ExtractionError as error:
+        sys.exit(str(error))
+    except OSError:
+        sys.exit("Could not read input, run OpenSSL, or write the certificate bundle.")
+    print(f"Created masterList.pem with {count} unique certificates.")

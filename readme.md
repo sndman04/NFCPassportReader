@@ -43,6 +43,8 @@ The [test corpus](Tests/README.md) includes independent ICAO BAC/PACE/secure-mes
 
 The privacy.6-rc.3 follow-up corrects CAN/PIN/PUK password encoding and accepts valid optional PACE authority references without exposing them. The privacy.6-rc.4 follow-up connects explicit selection among multiple advertised parameter sets to the production reader, with reader-level regressions. Public API signatures and policy defaults are unchanged; [migration notes](MIGRATION_NOTARY.md) describe the behavior corrections and distinguish ICAO access requirements from the CoreNFC fallback recovery strategy. This automated coverage supplements the required physical NFC test matrix.
 
+Finite-field DH in PACE and Chip Authentication preserves the full modulus width when deriving session keys, including a leading zero octet. For legacy DG2 portraits, the reader removes zero padding after complete JPEG 2000 boxes inside a declared facial record. The SOD hash check uses the original DG2 bytes. Existing scan calls and photo policies continue to apply.
+
 ## Installation
 ### Swift Package Manager (recommended)
 

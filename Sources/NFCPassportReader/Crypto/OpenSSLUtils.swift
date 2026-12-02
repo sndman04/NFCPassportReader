@@ -1068,6 +1068,15 @@ class OpenSSLUtils {
             throw NFCPassportReaderError.InvalidDataPassed("Unable to initialise shared-secret derivation")
         }
 
+        // RFC 2631 §2.1.2: the DH secret passed to the KDF has the width of p.
+        // OpenSSL otherwise removes leading zero octets.
+        let keyType = EVP_PKEY_get_base_id(privateKeyPair)
+        if keyType == EVP_PKEY_DH || keyType == EVP_PKEY_DHX {
+            guard EVP_PKEY_CTX_set_dh_pad(ctx, 1) == 1 else {
+                throw NFCPassportReaderError.InvalidDataPassed("Unable to configure shared-secret derivation")
+            }
+        }
+
         var keyLen = 0
         guard EVP_PKEY_derive(ctx, nil, &keyLen) == 1,
               keyLen > 0,
