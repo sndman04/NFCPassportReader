@@ -4,6 +4,12 @@ This fork intentionally exposes the privacy-safe passport-chip API as the app in
 
 The fork now requires SwiftPM tools 6.3, Swift 6 language mode, Xcode 26.5 or newer, and iOS 26.0 or newer. This matches the app-only integration plan and intentionally drops older-package consumer compatibility.
 
+## Opt into privacy.6-rc.13
+
+Use the published annotated tag `notary-2.3.1-privacy.6-rc.13` at revision `7fb865d19833333547947bae2064ddd4180d570d`. In Xcode, select the **Commit** dependency rule and enter the full revision. Commit the resulting package resolution in the consuming app when adopting this release.
+
+Existing scan call sites can adopt the pin directly. Apps that manually supplied a document signer as a trust anchor must supply its issuing CSCA to establish signer trust. Physical NFC verification in the consuming app remains pending.
+
 ## External corpus corrections (privacy.6-rc.9)
 
 Use published annotated `notary-2.3.1-privacy.6-rc.9` at `4b21e2762533f87e9d8c8292d611ecaab8cd7df5`, superseding rc.8. Public APIs, diagnostic schema, policy defaults and the app pin are unchanged. No call-site migration is required.

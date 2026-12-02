@@ -39,7 +39,7 @@ The default CoreNFC progress message shows the percentage on the status line (fo
 
 ## Standards and synthetic-document tests
 
-The published privacy.6-rc.9 candidate includes SOD v0/v1 support, the earlier standards/edge-case corrections and the [external corpus stress pass](Tests/ExternalCorpora/README.md). Pin the app to immutable annotated tag `notary-2.3.1-privacy.6-rc.9` (revision `4b21e2762533f87e9d8c8292d611ecaab8cd7df5`). This follow-up corrects explicit EC cofactor handling, duplicate CRL entries, certificate structure checks, inclusive certificate expiry and configured CSCA link anchors. Existing call sites and policy defaults remain compatible; trust validation is stricter for malformed certificate profiles. See [migration details](MIGRATION_NOTARY.md) and [coverage limits](STANDARDS_COVERAGE.md). Validation is synthetic and simulator based; physical testing remains outstanding.
+To opt into the current release candidate, pin the app to annotated tag `notary-2.3.1-privacy.6-rc.13` at revision `7fb865d19833333547947bae2064ddd4180d570d`. It includes the NFC progress display fixes, DH and portrait compatibility updates, stricter signer trust, and bounded master-list import. The release gate passed 500 iOS simulator tests and 17 synthetic importer tests. Physical NFC testing remains outstanding. [Migration details](MIGRATION_NOTARY.md)
 
 The [test corpus](Tests/README.md) includes independent ICAO BAC/PACE/secure-messaging vectors, all 19 advertised PACE cipher/mapping combinations, GM across 14 standard domain parameter sets, and independently signed synthetic passports with trust/tampering cases. Run `scripts/release_check.sh` for the full iOS suite. Fixtures belong only to the test bundle and use no real passport scans.
 
