@@ -335,6 +335,54 @@ final class ScanLifecycleTests: XCTestCase {
         XCTAssertFalse(events.values.contains(.chipAuthenticationStarted))
     }
 
+    func testGroupProgressCompletesOnceAfterSuccessfulParse() async throws {
+        for count in [1, 29, 1024] {
+            let file = wrapDO(b: 0x65, arr: Array(repeating: 1, count: count))
+            let tag = TagReader(transport: fileTransport(file))
+            tag.overrideDataAmountToRead(newAmount: 7)
+            let (reader, id, events) = try scan(tag: tag)
+            tag.progress = reader.makeTagReaderProgressHandler(scanID: id)
+            let result = try await reader.readDataGroup(tagReader: tag, dgId: .DG5, scanID: id)
+            XCTAssertEqual(result?.datagroupType, .DG5)
+            let values = events.values.compactMap { event -> Double? in
+                if case .readingDataGroup(.DG5, let progress) = event { return progress }
+                return nil
+            }
+            XCTAssertEqual(values.first, 0)
+            XCTAssertEqual(values.filter { $0 == 0 }.count, 1)
+            XCTAssertEqual(values.last, 1)
+            XCTAssertEqual(values.filter { $0 == 1 }.count, 1)
+            XCTAssertEqual(values, values.sorted())
+            reader.cancelRead()
+        }
+    }
+
+    func testCancellationFromFinalGroupProgressPreventsReturningParsedGroup() async throws {
+        let tag = TagReader(transport: fileTransport([0x65, 1, 0]))
+        let (reader, id, events) = try scan(tag: tag)
+        reader.configureAccessForTesting(mrzKey: key) { [weak reader] event in
+            events.append(event)
+            if event == .readingDataGroup(.DG5, progress: 1) {
+                MainActor.assumeIsolated { reader?.cancelRead() }
+            }
+        }
+        do { _ = try await reader.readDataGroup(tagReader: tag, dgId: .DG5, scanID: id); XCTFail("Expected cancellation") }
+        catch NFCPassportReaderError.UserCanceled { }
+        XCTAssertEqual(events.values.last, .failed(reason: .userCanceled, stage: .readingDataGroup(.DG5)))
+        XCTAssertFalse(reader.isActiveScan(id))
+        XCTAssertNil(tag.secureMessaging)
+    }
+
+    func testWrongGroupCannotReportReadCompletion() async throws {
+        let tag = TagReader(transport: fileTransport([0x65, 1, 0]))
+        let (reader, id, events) = try scan(tag: tag)
+        tag.progress = reader.makeTagReaderProgressHandler(scanID: id)
+        do { _ = try await reader.readDataGroup(tagReader: tag, dgId: .DG1, scanID: id); XCTFail("Expected wrong group rejection") }
+        catch NFCPassportReaderError.InvalidASN1Structure { }
+        XCTAssertFalse(events.values.contains(.readingDataGroup(.DG1, progress: 1)))
+        reader.cancelRead()
+    }
+
     func testRetryRestoresGroupStageAndDoesNotAuthenticateAfterFinalReadFailure() async throws {
         let bac = ScriptedPassportTransport(.fresh)
         let transport = LifecycleTransport { command, _ in

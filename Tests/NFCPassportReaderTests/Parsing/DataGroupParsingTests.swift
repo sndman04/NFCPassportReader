@@ -653,7 +653,7 @@ final class DataGroupParsingTests: XCTestCase {
         let profile = try XCTUnwrap(profiles["jpeg2000_lossless"])
         let source = try DataGroup2(hexRepToBin(profile.dg2))
         // The source portrait is a generated 16 x 20 solid rectangle.
-        for padding in [0, 4, 16] {
+        for padding in 0...17 {
             let bytes = source.imageData + Array(repeating: UInt8(0), count: padding)
             let group = try DataGroup2(dataGroup2Fixture(imageDataType: 1, imageBytes: bytes))
             let image = try XCTUnwrap(group.getImage()?.preparingForDisplay()?.cgImage)
@@ -665,6 +665,13 @@ final class DataGroupParsingTests: XCTestCase {
             XCTAssertTrue(group.body.suffix(bytes.count).elementsEqual(bytes))
             XCTAssertNil(PassportChipImageResult(dataGroup: group, photoPolicy: .skip))
         }
+        // The next facial record must retain its own start and end offsets.
+        let jpegProfile = try XCTUnwrap(profiles["jpeg"])
+        let second = try DataGroup2(hexRepToBin(jpegProfile.dg2))
+        let multi = try DataGroup2(dataGroup2Fixture(singleTemplateFacialRecordImageBytesItems: [
+            source.imageData + [0, 0, 0], second.imageData
+        ]))
+        XCTAssertTrue(multi.imageDataItems == [source.imageData, second.imageData])
     }
 
     func testJP2PaddingPreservesFollowingBoxesAndAmbiguousBoundaries() throws {

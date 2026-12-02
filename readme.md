@@ -35,7 +35,7 @@ Logs are off by default. `.info` shows the typed operational sequence; `.error` 
 
 Cancellation and timeout revoke the active transport, and late responses cannot continue authentication. Required files cannot silently become skipped reads, retry limits are enforced, and integrity failures stop the scan. Files larger than 32 KiB use ICAO B1 addressing; DES/AES secure messaging supports its required odd-instruction data objects. The [fork plan](NFCPASSPORTREADER_FORK_SECURITY_AND_FUNCTIONALITY_PLAN.md) records the path audit, regression evidence and remaining physical-device matrix. Candidate tags require real-document validation before production use.
 
-The default CoreNFC progress message shows the percentage on the status line (for example, `Reading DG2... 57%`) and five progress circles on the next line. A custom display handler can return `nil` for authentication and data-group progress to use this layout.
+The default CoreNFC progress message shows the percentage on the status line (for example, `Reading DG2... 57%`) and five progress circles on the next line. Each PACE or BAC attempt resets the authentication display and reaches 100% on success. File progress reaches 100% once the reader has parsed the requested data group, including groups returned in the initial read. This percentage describes that read; the separate passive-authentication result establishes signature and hash status. A custom display handler can return `nil` for authentication and data-group progress to use this layout.
 
 ## Standards and synthetic-document tests
 

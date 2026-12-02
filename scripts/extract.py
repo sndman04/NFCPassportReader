@@ -20,30 +20,35 @@ def read_master_lists(path):
     if path.suffix.lower() != ".ldif":
         raise ExtractionError("Expected an LDIF or ML file.")
 
-    # RFC 2849 continuations remove exactly the initial folding space.
-    fragments = []
     with path.open("rb") as stream:
-        for line in stream:
-            line = line.rstrip(b"\r\n")
-            if line.startswith(b" "):
-                if fragments:
-                    fragments.append(line[1:])
-                continue
-            if fragments:
-                yield decode_content(fragments)
-                fragments = []
+        for line in unfolded_lines(stream):
             attribute, separator, value = line.partition(b":")
             if attribute.lower() in (b"pkdmasterlistcontent", b"pkdmasterlistcontent;binary"):
                 if separator != b":" or not value.startswith(b":"):
                     raise ExtractionError("Expected a base64 master-list attribute.")
-                fragments = [value[1:].lstrip(b" ")]
-        if fragments:
-            yield decode_content(fragments)
+                yield decode_content(value[1:].lstrip(b" "))
 
 
-def decode_content(fragments):
+def unfolded_lines(stream):
+    # RFC 2849 permits a fold anywhere in a nonempty line, including its name.
+    fragments = []
+    for physical in stream:
+        line = physical.rstrip(b"\r\n")
+        if line.startswith(b" "):
+            if not fragments:
+                raise ExtractionError("Invalid LDIF continuation.")
+            fragments.append(line[1:])
+        else:
+            if fragments:
+                yield b"".join(fragments)
+            fragments = [line] if line else []
+    if fragments:
+        yield b"".join(fragments)
+
+
+def decode_content(encoded):
     try:
-        content = base64.b64decode(b"".join(fragments), validate=True)
+        content = base64.b64decode(encoded, validate=True)
     except binascii.Error:
         raise ExtractionError("Invalid base64 master-list content.") from None
     if not content:
@@ -77,6 +82,31 @@ def der_element(data, offset, end, tag):
     return start, start + length
 
 
+MASTER_LIST_OID = bytes.fromhex("678108010102")
+CONTENT_TYPE_ATTRIBUTE = bytes.fromhex("2a864886f70d010903")
+
+
+def check_signer_content_type(cms, start, end):
+    _, sid = der_element(cms, start, end, 0x02)
+    if sid >= end or cms[sid] not in (0x30, 0x80):
+        raise ExtractionError("Invalid master-list signer identifier.")
+    _, digest = der_element(cms, sid, end, cms[sid])
+    _, attributes = der_element(cms, digest, end, 0x30)
+    offset, after_attributes = der_element(cms, attributes, end, 0xA0)
+    found = False
+    while offset < after_attributes:
+        attribute, offset = der_element(cms, offset, after_attributes, 0x30)
+        oid, values = der_element(cms, attribute, offset, 0x06)
+        if cms[oid:values] == CONTENT_TYPE_ATTRIBUTE:
+            first, after_set = der_element(cms, values, offset, 0x31)
+            value, after_oid = der_element(cms, first, after_set, 0x06)
+            if found or after_set != offset or after_oid != after_set or cms[value:after_oid] != MASTER_LIST_OID:
+                raise ExtractionError("Invalid signed master-list content type.")
+            found = True
+    if not found:
+        raise ExtractionError("Missing signed master-list content type.")
+
+
 def check_master_list_content_type(cms):
     # RFC 5652 ContentInfo -> [0] EXPLICIT SignedData -> encapContentInfo.
     # Check the same DER envelope that will be passed to signature verification.
@@ -87,13 +117,24 @@ def check_master_list_content_type(cms):
     if (end != len(cms) or after_wrapper != end or after_signed != after_wrapper
             or cms[oid:after_oid] != bytes.fromhex("2a864886f70d010702")):
         raise ExtractionError("Expected one CMS SignedData envelope.")
-    _, after_version = der_element(cms, signed, after_signed, 0x02)
+    version, after_version = der_element(cms, signed, after_signed, 0x02)
+    if cms[version:after_version] != b"\x03":
+        raise ExtractionError("Expected version 3 CMS SignedData.")
     _, after_algorithms = der_element(cms, after_version, after_signed, 0x31)
     content, after_content = der_element(cms, after_algorithms, after_signed, 0x30)
     oid, after_oid = der_element(cms, content, after_content, 0x06)
     # ICAO Doc 9303 Part 12 section 9.1, id-icao-cscaMasterList (2.23.136.1.1.2).
-    if cms[oid:after_oid] != bytes.fromhex("678108010102"):
+    if cms[oid:after_oid] != MASTER_LIST_OID:
         raise ExtractionError("Expected signed CSCA master-list content.")
+    # The content designation must also occur in each signer's authenticated
+    # attributes. OpenSSL subsequently verifies the signatures and content digest.
+    _, signers = der_element(cms, after_content, after_signed, 0xA0)
+    offset, end = der_element(cms, signers, after_signed, 0x31)
+    if end != after_signed or offset == end:
+        raise ExtractionError("Expected master-list signers.")
+    while offset < end:
+        signer, offset = der_element(cms, offset, end, 0x30)
+        check_signer_content_type(cms, signer, offset)
 
 
 def certificates(master_list):

@@ -501,6 +501,10 @@ public class PassportReader : NSObject {
         )
     }
 
+    func updateReaderSessionMessage(alertMessage: NFCViewDisplayMessage ) {
+        self.readerSession?.alertMessage = self.nfcViewDisplayMessageHandler?(alertMessage) ?? alertMessage.description
+    }
+
     func performPACE(_ handler: PACEHandler) async throws {
         try await handler.doPACE(accessKey: paceKey ?? mrzKey, keyReference: paceKeyReference)
     }
@@ -594,7 +598,6 @@ extension PassportReader : @preconcurrency NFCTagReaderSessionDelegate {
                 try await sessionToConnect.connect(to: tagToConnect)
                 guard self.isActiveScan(scanID, session: session) else { return }
                 self.eventLogger.log(.tagConnected)
-                self.updateReaderSessionMessage( alertMessage: NFCViewDisplayMessage.authenticatingWithPassport(0) )
                 if !self.preparingBACFallback { self.emitProgress(.authenticating(progress: 0)) }
                 
                 let tagReader = TagReader(tag:passportTag)
@@ -630,10 +633,6 @@ extension PassportReader : @preconcurrency NFCTagReaderSessionDelegate {
             }
         }
     }
-    
-    func updateReaderSessionMessage(alertMessage: NFCViewDisplayMessage ) {
-        self.readerSession?.alertMessage = self.nfcViewDisplayMessageHandler?(alertMessage) ?? alertMessage.description
-    }
 
     func emitProgress(_ event: PassportReaderProgressEvent) {
         // File reads during PACE may report generic authentication progress.
@@ -658,6 +657,8 @@ extension PassportReader : @preconcurrency NFCTagReaderSessionDelegate {
 
             let clampedProgress = min(max(progress, 0), 100)
             let currentDataGroup = self.currentlyReadingDataGroup
+            // Each data-group attempt emits its own start and parsed completion.
+            if currentDataGroup != nil && (clampedProgress == 0 || clampedProgress == 100) { return }
             let currentGeneration = self.progressRenderGeneration
             let shouldRenderProgress = currentGeneration != lastRenderedGeneration
                 || currentDataGroup != lastRenderedDataGroup
@@ -1079,6 +1080,8 @@ extension PassportReader {
         if !skipPACE, !preparingBACFallback {
             do {
                 try ensureActiveScan(scanID)
+                updateReaderSessionMessage(alertMessage: .authenticatingWithPassport(0))
+                try ensureActiveScan(scanID)
                 trackingDelegate?.paceStarted()
                 eventLogger.log(.paceStarted)
                 emitProgress(.paceStarted)
@@ -1126,6 +1129,8 @@ extension PassportReader {
 
                 passport.PACEStatus = .success
                 verifyTrustedCardSecurityCAMIfPossible()
+                updateReaderSessionMessage(alertMessage: .authenticatingWithPassport(100))
+                try ensureActiveScan(scanID)
                 eventLogger.log(.paceSucceeded)
                 emitProgress(.paceSucceeded)
 
@@ -1433,6 +1438,8 @@ extension PassportReader {
         }
         self.currentlyReadingDataGroup = nil
 
+        updateReaderSessionMessage(alertMessage: .authenticatingWithPassport(0))
+        try ensureActiveScan(scanID)
         eventLogger.log(.bacStarted)
         emitProgress(.bacStarted)
         
@@ -1449,6 +1456,8 @@ extension PassportReader {
             throw error
         }
         try ensureActiveScan(scanID)
+        updateReaderSessionMessage(alertMessage: .authenticatingWithPassport(100))
+        try ensureActiveScan(scanID)
         eventLogger.log(.bacSucceeded)
         emitProgress(.bacSucceeded)
 
@@ -1461,8 +1470,6 @@ extension PassportReader {
         // Read COM
         var DGsToRead = [DataGroupId]()
 
-        self.updateReaderSessionMessage( alertMessage: NFCViewDisplayMessage.readingDataGroupProgress(.COM, 0) )
-        
         guard let com = try await readDataGroup(tagReader: tagReader, dgId: .COM, scanID: scanID) as? COM else {
             throw NFCPassportReaderError.DataGroupNotRead
         }
@@ -1658,6 +1665,10 @@ extension PassportReader {
                 }
                 guard dg.datagroupType == dgId else { throw NFCPassportReaderError.InvalidASN1Structure }
                 passport.recordDataGroupReadStatus(.read, for: dgId)
+                updateReaderSessionMessage(alertMessage: .readingDataGroupProgress(dgId, 100))
+                try ensureActiveScan(scanID)
+                emitProgress(.readingDataGroup(dgId, progress: 1))
+                try ensureActiveScan(scanID)
                 return dg
             } catch {
                 try ensureActiveScan(scanID)

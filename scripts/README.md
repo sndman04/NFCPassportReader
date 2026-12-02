@@ -37,7 +37,7 @@ python extract.py [Country master list.ml|ICAO LDIF file]
     python extract.py icaopkd-002-ml-000119.ldif
 
 
-The extractor accepts ordinary and `binary` LDIF master-list attributes, including folded base64 values. It requires the ICAO CSCA master-list content type (`2.23.136.1.1.2`), verifies each CMS signature, validates the version-0 CSCA master-list structure, and writes each distinct certificate once. Authenticate the source independently before importing it. CMS signature verification here does not establish trust in the master-list signer.
+The extractor accepts ordinary and `binary` LDIF master-list attributes, including line folds in attribute names, delimiters and base64 values. It requires CMS SignedData version 3 and the ICAO CSCA master-list content type (`2.23.136.1.1.2`) in the envelope and each signer’s authenticated attributes, verifies each CMS signature, validates the version-0 CSCA master-list structure, and writes each distinct certificate once. Authenticate the source independently before importing it. CMS signature verification here does not establish trust in the master-list signer.
 
 A successful run replaces `masterList.pem` in the current directory. Any invalid list or certificate, or an input with no lists, produces a nonzero exit and preserves an existing output file. The CLI reports counts or a short error without certificate metadata. Run `python3 -B Tests/Tools/test_extract.py` from the repository root for the synthetic CLI tests.
 

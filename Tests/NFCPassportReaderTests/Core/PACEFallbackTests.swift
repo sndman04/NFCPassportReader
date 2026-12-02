@@ -34,6 +34,7 @@ final class PACEFallbackTests: XCTestCase {
         let scan = try XCTUnwrap(reader.beginScanIfPossible())
         let transport = ScriptedPassportTransport(.pace)
         try await reader.establishAccess(tagReader: TagReader(transport: transport), scanID: scan)
+        XCTAssertEqual(reader.authenticationMessages, [0, 100])
         XCTAssertEqual(reader.paceCalls, 1)
         XCTAssertTrue(events.values.contains(.paceSucceeded))
         XCTAssertFalse(events.values.contains(.bacStarted))
@@ -149,6 +150,24 @@ final class PACEFallbackTests: XCTestCase {
                 XCTFail("PACE policy must apply to reauthentication")
             } catch { /* expected */ }
             XCTAssertFalse(events.values.contains(.bacStarted))
+        }
+    }
+
+    func testBACSheetProgressResetsAndOnlyCompletesOnSuccess() async throws {
+        for rejected in [true, false] {
+            let reader = StatusRecordingReader()
+            reader.configureAccessForTesting(mrzKey: key)
+            let scan = try XCTUnwrap(reader.beginScanIfPossible())
+            let transport = ScriptedPassportTransport(.fresh, rejectBAC: rejected)
+            let tag = TagReader(transport: transport)
+            do {
+                try await reader.doBACAuthentication(tagReader: tag, scanID: scan)
+                XCTAssertFalse(rejected)
+            } catch {
+                guard rejected else { throw error }
+            }
+            XCTAssertEqual(reader.authenticationMessages, rejected ? [0] : [0, 100])
+            reader.cancelRead()
         }
     }
 
@@ -280,7 +299,15 @@ final class PACEFallbackTests: XCTestCase {
 }
 
 @MainActor
-private final class SuccessfulPACEReader: PassportReader {
+private class StatusRecordingReader: PassportReader {
+    private(set) var authenticationMessages: [Int] = []
+    override func updateReaderSessionMessage(alertMessage: NFCViewDisplayMessage) {
+        if case .authenticatingWithPassport(let progress) = alertMessage { authenticationMessages.append(progress) }
+    }
+}
+
+@MainActor
+private final class SuccessfulPACEReader: StatusRecordingReader {
     var paceCalls = 0
     override func performPACE(_ handler: PACEHandler) async throws {
         // Control-flow seam only. Crypto/token/secure-messaging tests separately

@@ -254,7 +254,8 @@ class TagReader {
         var data = initialRead.data
         var remaining = initialRead.remaining
         var amountRead = data.count
-        data.reserveCapacity(amountRead + remaining)
+        let fileLength = amountRead + remaining
+        data.reserveCapacity(fileLength)
         
         while remaining > 0 {
             let usesOddRead = amountRead > 0x7FFF
@@ -266,7 +267,7 @@ class TagReader {
                 throw NFCPassportReaderError.InvalidASN1Structure
             }
 
-            self.progress?( Int(Float(amountRead) / Float(remaining+amountRead ) * 100))
+            self.progress?(amountRead * 100 / fileLength)
             let cmd = try Self.readBinaryCommand(offset: amountRead, amount: readAmount)
             resp = try await self.send(cmd: cmd)
             let chunk = usesOddRead ? try unwrapDO(tag: 0x53, wrappedData: resp.data) : resp.data

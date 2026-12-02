@@ -39,11 +39,11 @@ class MasterListExtractionTests(unittest.TestCase):
                               capture_output=True, check=True).stdout
 
     @classmethod
-    def sign(cls, content, content_type="2.23.136.1.1.2"):
+    def sign(cls, content, content_type="2.23.136.1.1.2", options=()):
         (cls.root / "content.der").write_bytes(content)
         return cls.openssl(["cms", "-sign", "-binary", "-nodetach", "-nosmimecap", "-econtent_type",
                             content_type, "-in", "content.der", "-signer", "signer.pem",
-                            "-inkey", "/dev/stdin", "-outform", "DER"], cls.key)
+                            "-inkey", "/dev/stdin", "-outform", "DER", *options], cls.key)
 
     def run_cli(self, filename, content, succeeds, expected_pem=None):
         with tempfile.TemporaryDirectory() as directory:
@@ -72,10 +72,38 @@ class MasterListExtractionTests(unittest.TestCase):
         self.run_cli("both.ldif", b"pkdMasterListContent:: " + encoded +
                      b"\n\npkdMasterListContent;binary:: " + folded, True)
 
+    def test_ldif_folding_before_value_and_inside_attribute_name(self):
+        encoded = base64.b64encode(self.signed)
+        for prefix in (b"pkdMasterListCon\n tent:: ", b"pkdMasterListContent;bi\r\n nary:: ",
+                       b"pkdMasterListContent:\n : ", b"pkdMasterListContent::\n  "):
+            with self.subTest(prefix=prefix):
+                self.run_cli("folded.ldif", prefix + encoded, True)
+
     def test_valid_signature_with_wrong_content_type_preserves_bundle(self):
         # Same signer and valid CSCA payload, declared as an LDS Security Object.
         wrong_type = self.sign(self.content, content_type="2.23.136.1.1.1")
         self.run_cli("wrong-type.ml", wrong_type, False)
+
+    def test_wrong_cms_version_preserves_bundle(self):
+        # The OpenSSL-generated DER starts SignedData with v3 and a digest SET.
+        version = self.signed.index(b"\x02\x01\x03\x31")
+        wrong_version = bytearray(self.signed)
+        wrong_version[version + 2] = 1
+        self.run_cli("version.ml", wrong_version, False)
+
+    def test_signer_profiles(self):
+        self.run_cli("key-id.ml", self.sign(self.content, options=["-keyid"]), True)
+        self.run_cli("missing-attributes.ml", self.sign(self.content, options=["-noattr"]), False)
+
+    def test_multiple_master_list_signers(self):
+        second = self.openssl(["req", "-new", "-x509", "-key", "/dev/stdin",
+                               "-subj", "/CN=Synthetic-Second-Signer", "-days", "1"], self.key)
+        (self.root / "second.pem").write_bytes(second)
+        (self.root / "signed.der").write_bytes(self.signed)
+        signed_twice = self.openssl(["cms", "-resign", "-binary", "-nosmimecap", "-inform", "DER",
+                                     "-in", "signed.der", "-signer", "second.pem", "-inkey", "/dev/stdin",
+                                     "-outform", "DER"], self.key)
+        self.run_cli("two-signers.ml", signed_twice, True)
 
     def test_multiple_certificates_in_signed_set(self):
         other_pem = self.openssl(["req", "-new", "-x509", "-key", "/dev/stdin",
@@ -91,6 +119,18 @@ class MasterListExtractionTests(unittest.TestCase):
             with self.subTest(value_type=value[:3]):
                 self.run_cli("bad.ldif", first + b"pkdMasterListContent;binary" + value, False)
         self.run_cli("empty.ldif", b"version: 1\n", False)
+
+    def test_publish_failure_cleans_staged_bundle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            destination = root / "masterList.pem"
+            destination.mkdir()
+            (root / "country.ml").write_bytes(self.signed)
+            result = subprocess.run([sys.executable, str(SCRIPT), "country.ml"], cwd=root, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(destination.is_dir())
+            self.assertEqual(set(os.listdir(root)), {"country.ml", "masterList.pem"})
+            self.assertNotIn(b"Traceback", result.stderr)
 
     def test_corrupt_signature_and_invalid_signed_structure_preserve_bundle(self):
         corrupt = bytearray(self.signed)
