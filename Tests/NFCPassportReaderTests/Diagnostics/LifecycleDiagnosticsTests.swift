@@ -81,11 +81,18 @@ final class LifecycleDiagnosticsTests: XCTestCase {
         catch NFCPassportReaderError.UnexpectedError { } catch { XCTFail("Raw error escaped transport boundary") }
     }
 
-    func testDisplayProgressClampsArbitraryClientInput() {
-        for progress in [Int.min, -1, 0, 100, 101, Int.max] {
-            let text = NFCViewDisplayMessage.authenticatingWithPassport(progress).description
-            XCTAssertLessThan(text.count, 100)
-            XCTAssertEqual(text.filter { $0 == "🟢" || $0 == "⚪️" }.count, 5)
+    func testDisplayProgressShowsPercentageOnTitleLineAndCirclesOnNextLine() {
+        let cases = [
+            (Int.min, 0, "⚪️ ⚪️ ⚪️ ⚪️ ⚪️"), (19, 19, "⚪️ ⚪️ ⚪️ ⚪️ ⚪️"),
+            (20, 20, "🟢 ⚪️ ⚪️ ⚪️ ⚪️"), (57, 57, "🟢 🟢 ⚪️ ⚪️ ⚪️"),
+            (99, 99, "🟢 🟢 🟢 🟢 ⚪️"), (100, 100, "🟢 🟢 🟢 🟢 🟢"),
+            (Int.max, 100, "🟢 🟢 🟢 🟢 🟢")
+        ]
+        for (input, percent, circles) in cases {
+            XCTAssertEqual(NFCViewDisplayMessage.authenticatingWithPassport(input).description,
+                           "Authenticating... \(percent)%\n\(circles)")
+            XCTAssertEqual(NFCViewDisplayMessage.readingDataGroupProgress(.DG2, input).description,
+                           "Reading DG2... \(percent)%\n\(circles)")
         }
     }
 

@@ -77,9 +77,29 @@ def der_element(data, offset, end, tag):
     return start, start + length
 
 
+def check_master_list_content_type(cms):
+    # RFC 5652 ContentInfo -> [0] EXPLICIT SignedData -> encapContentInfo.
+    # Check the same DER envelope that will be passed to signature verification.
+    start, end = der_element(cms, 0, len(cms), 0x30)
+    oid, after_oid = der_element(cms, start, end, 0x06)
+    wrapped, after_wrapper = der_element(cms, after_oid, end, 0xA0)
+    signed, after_signed = der_element(cms, wrapped, after_wrapper, 0x30)
+    if (end != len(cms) or after_wrapper != end or after_signed != after_wrapper
+            or cms[oid:after_oid] != bytes.fromhex("2a864886f70d010702")):
+        raise ExtractionError("Expected one CMS SignedData envelope.")
+    _, after_version = der_element(cms, signed, after_signed, 0x02)
+    _, after_algorithms = der_element(cms, after_version, after_signed, 0x31)
+    content, after_content = der_element(cms, after_algorithms, after_signed, 0x30)
+    oid, after_oid = der_element(cms, content, after_content, 0x06)
+    # ICAO Doc 9303 Part 12 section 9.1, id-icao-cscaMasterList (2.23.136.1.1.2).
+    if cms[oid:after_oid] != bytes.fromhex("678108010102"):
+        raise ExtractionError("Expected signed CSCA master-list content.")
+
+
 def certificates(master_list):
     # -noverify skips signer chain building. The operator authenticates the
     # source separately. OpenSSL still checks the CMS signature and content.
+    check_master_list_content_type(master_list)
     data = openssl(["cms", "-verify", "-noverify", "-binary", "-inform", "DER"], master_list)
     # ICAO CscaMasterList ::= SEQUENCE { version INTEGER (0), certList SET OF Certificate }
     start, end = der_element(data, 0, len(data), 0x30)

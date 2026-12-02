@@ -191,24 +191,17 @@ class ChipAuthenticationHandler {
         return nil;
     }
     
+    // Internal entropy boundary for fixed protocol vectors, as in PACEHandler.
+    func createEphemeralKey(from parameters: OpaquePointer) throws -> OpaquePointer {
+        do {
+            return try OpenSSLUtils.generateKeyPair(fromParameters: parameters)
+        } catch {
+            throw NFCPassportReaderError.ChipAuthenticationFailed
+        }
+    }
+
     private func doCA( keyId: Int?, encryptionDetailsOID oid: String, publicKey: OpaquePointer) async throws {
-        
-        // Generate Ephemeral Keypair from parameters from DG14 Public key
-        // This should work for both EC and DH keys
-        var ephemeralKeyPair : OpaquePointer? = nil
-        guard let pctx = EVP_PKEY_CTX_new(publicKey, nil) else {
-            throw NFCPassportReaderError.ChipAuthenticationFailed
-        }
-        defer { EVP_PKEY_CTX_free(pctx) }
-
-        guard EVP_PKEY_keygen_init(pctx) == 1,
-              EVP_PKEY_keygen(pctx, &ephemeralKeyPair) == 1 else {
-            throw NFCPassportReaderError.ChipAuthenticationFailed
-        }
-
-        guard let ephemeralKeyPair else {
-            throw NFCPassportReaderError.ChipAuthenticationFailed
-        }
+        let ephemeralKeyPair = try createEphemeralKey(from: publicKey)
         defer { EVP_PKEY_free(ephemeralKeyPair) }
         
         // Send the public key to the passport

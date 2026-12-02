@@ -35,6 +35,8 @@ Logs are off by default. `.info` shows the typed operational sequence; `.error` 
 
 Cancellation and timeout revoke the active transport, and late responses cannot continue authentication. Required files cannot silently become skipped reads, retry limits are enforced, and integrity failures stop the scan. Files larger than 32 KiB use ICAO B1 addressing; DES/AES secure messaging supports its required odd-instruction data objects. The [fork plan](NFCPASSPORTREADER_FORK_SECURITY_AND_FUNCTIONALITY_PLAN.md) records the path audit, regression evidence and remaining physical-device matrix. Candidate tags require real-document validation before production use.
 
+The default CoreNFC progress message shows the percentage on the status line (for example, `Reading DG2... 57%`) and five progress circles on the next line. A custom display handler can return `nil` for authentication and data-group progress to use this layout.
+
 ## Standards and synthetic-document tests
 
 The published privacy.6-rc.9 candidate includes SOD v0/v1 support, the earlier standards/edge-case corrections and the [external corpus stress pass](Tests/ExternalCorpora/README.md). Pin the app to immutable annotated tag `notary-2.3.1-privacy.6-rc.9` (revision `4b21e2762533f87e9d8c8292d611ecaab8cd7df5`). This follow-up corrects explicit EC cofactor handling, duplicate CRL entries, certificate structure checks, inclusive certificate expiry and configured CSCA link anchors. Existing call sites and policy defaults remain compatible; trust validation is stricter for malformed certificate profiles. See [migration details](MIGRATION_NOTARY.md) and [coverage limits](STANDARDS_COVERAGE.md). Validation is synthetic and simulator based; physical testing remains outstanding.

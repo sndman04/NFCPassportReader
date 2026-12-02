@@ -1,5 +1,15 @@
 # NFCPassportReader Fork Plan
 
+## 2026-12-02 NFC progress layout and verification follow-up
+
+Local candidate `notary-2.3.1-privacy.6-rc.11` builds on rc.10. Default authentication and file-read messages put the clamped percentage on the status line and five spaced circles immediately below it. Percentages retain their integer precision even between circle transitions. The callback contract and progress notification cadence are unchanged. A custom handler can return nil to use the package default. The local Notary Journal checkout on `codex/ios27-release` does this for progress, but resolves an older fork revision; this is source inspection only.
+
+The offline extractor checks the DER CMS envelope's signed-content type against the required ICAO CSCA master-list OID before publishing certificates. A validly signed, otherwise identical synthetic list declared as an LDS Security Object was accepted by rc.10. Its new rejection test checks that an existing bundle is preserved. Independent source authentication remains required.
+
+A complete fixed DH / AES-128 Chip Authentication exchange now checks the negotiated algorithm, the terminal public key, the encrypted and authenticated SELECT EF.COM, and the reader's acceptance of the independently calculated protected reply. The oracle uses the published ICAO terminal key, a synthetic chip exponent and a leading-zero shared secret, Python modular arithmetic and SHA-1, and separately computed AES and CMAC. Production continues to generate fresh ephemeral keys through OpenSSL. Only the synthetic test supplies a fixed key. No raw diagnostics or public key-generation APIs were added.
+
+Verification: Xcode 27.0, iPhone 17 simulator on iOS 26.5. Both focused Swift tests passed. The prescribed release check passed the generic iOS build, build-for-testing, 495 simulator tests with zero failures/skips, six extractor CLI tests, external API visibility, privacy, NFC-boundary and whitespace checks. Source review found no new sensitive diagnostic output. The external XCTest AppIntents metadata warning and expected ImageIO messages for malformed corpus inputs have the same causes documented for rc.10. No changed-code compiler warnings. The recorded physical iPhone was unavailable, so CoreNFC sheet rendering, physical scans and app rollout remain unverified. The tag is local; the consuming app and published refs were not changed.
+
 ## 2026-12-02 upstream interoperability review and local candidate
 
 Compared maintained main `61e0673` (reader sources identical to privacy.6-rc.9) with AndyQ 3.0.1 at `e52a401`, including older changes back to the common 2.3.0 ancestor. Three behaviors warranted local changes.

@@ -51,13 +51,7 @@ final class CryptoBoundaryRegressionTests: XCTestCase {
 
         // Public synthetic peer = g^17 mod p for RFC 5114 section 2.1.
         // Independent oracle: SHA-256(pow(mappingPublic, 17, p).to_bytes(128, "big")).
-        let peerBytes = hexRepToBin(
-            "3e4685cf4c9ee2a51ba5e2ef2d4eafb2d31377c67aaa47ce216df6ff52fed407" +
-            "91b263b8dc891cf7ffc9018de6dd92a9756af3bdaaf3e337f6de3381985e4144" +
-            "5599c44e6edfc50488a2b94c613be6cbba29a1fa8f01b3ef35473384432aa413" +
-            "950c7c813b3fb2327fc496ef41f80c344a463536c68463cd7678e1142b9e16a9"
-        )
-        let peer = try XCTUnwrap(OpenSSLUtils.decodePublicKeyFromBytes(pubKeyData: peerBytes, params: reader))
+        let peer = try XCTUnwrap(OpenSSLUtils.decodePublicKeyFromBytes(pubKeyData: LeadingZeroDHVector.chipPublic, params: reader))
         defer { EVP_PKEY_free(peer) }
         let secret = try OpenSSLUtils.computeSharedSecret(privateKeyPair: reader, publicKey: peer)
         XCTAssertEqual(secret.count, 128)

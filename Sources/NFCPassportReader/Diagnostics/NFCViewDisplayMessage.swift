@@ -26,11 +26,9 @@ extension NFCViewDisplayMessage {
             case .requestPresentPassport:
                 return "Hold your iPhone near an NFC enabled passport."
             case .authenticatingWithPassport(let progress):
-                let progressString = handleProgress(percentualProgress: progress)
-                return "Authenticating with passport...\n\n\(progressString)"
+                return progressMessage("Authenticating", progress: progress)
             case .readingDataGroupProgress(let dataGroup, let progress):
-                let progressString = handleProgress(percentualProgress: progress)
-                return "Reading \(dataGroup)...\n\n\(progressString)"
+                return progressMessage("Reading \(dataGroup.getName())", progress: progress)
             case .error(let tagError):
                 if case NFCPassportReaderError.MoreThanOneTagFound = tagError {
                     return "More than one NFC tag was found. Present only one passport."
@@ -44,10 +42,10 @@ extension NFCViewDisplayMessage {
         }
     }
     
-    func handleProgress(percentualProgress: Int) -> String {
-        let p = min(max(percentualProgress, 0), 100) / 20
-        let full = String(repeating: "🟢 ", count: p)
-        let empty = String(repeating: "⚪️ ", count: 5-p)
-        return "\(full)\(empty)"
+    private func progressMessage(_ title: String, progress: Int) -> String {
+        let percent = min(max(progress, 0), 100)
+        let filled = percent / 20
+        let circles = (0..<5).map { $0 < filled ? "🟢" : "⚪️" }.joined(separator: " ")
+        return "\(title)... \(percent)%\n\(circles)"
     }
 }

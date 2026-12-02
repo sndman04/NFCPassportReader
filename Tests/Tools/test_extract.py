@@ -39,10 +39,10 @@ class MasterListExtractionTests(unittest.TestCase):
                               capture_output=True, check=True).stdout
 
     @classmethod
-    def sign(cls, content):
+    def sign(cls, content, content_type="2.23.136.1.1.2"):
         (cls.root / "content.der").write_bytes(content)
         return cls.openssl(["cms", "-sign", "-binary", "-nodetach", "-nosmimecap", "-econtent_type",
-                            "2.23.136.1.1.2", "-in", "content.der", "-signer", "signer.pem",
+                            content_type, "-in", "content.der", "-signer", "signer.pem",
                             "-inkey", "/dev/stdin", "-outform", "DER"], cls.key)
 
     def run_cli(self, filename, content, succeeds, expected_pem=None):
@@ -71,6 +71,11 @@ class MasterListExtractionTests(unittest.TestCase):
                 self.run_cli("list.ldif", b"cn: Synthetic-Extractor-Test\r\n" + attribute + b":: " + folded, True)
         self.run_cli("both.ldif", b"pkdMasterListContent:: " + encoded +
                      b"\n\npkdMasterListContent;binary:: " + folded, True)
+
+    def test_valid_signature_with_wrong_content_type_preserves_bundle(self):
+        # Same signer and valid CSCA payload, declared as an LDS Security Object.
+        wrong_type = self.sign(self.content, content_type="2.23.136.1.1.1")
+        self.run_cli("wrong-type.ml", wrong_type, False)
 
     def test_multiple_certificates_in_signed_set(self):
         other_pem = self.openssl(["req", "-new", "-x509", "-key", "/dev/stdin",

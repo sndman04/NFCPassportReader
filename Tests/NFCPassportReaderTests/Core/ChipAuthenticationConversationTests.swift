@@ -21,6 +21,57 @@ final class ChipAuthenticationConversationTests: XCTestCase {
         }
     }
 
+    func testLeadingZeroDHConfirmsIndependentProtectedSelect() async throws {
+        let vector = try ICAOVector("dh")
+        let parameters = try vector.parameters()
+        defer { EVP_PKEY_free(parameters) }
+        let chip = try XCTUnwrap(OpenSSLUtils.decodePublicKeyFromBytes(pubKeyData: LeadingZeroDHVector.chipPublic, params: parameters))
+        defer { EVP_PKEY_free(chip) }
+
+        // Fixed oracle from Python pow(mappingPublic, 17, p), 128-byte big endian.
+        // SHA-1(Z || counter)[0..<16] for ENC/MAC. AES-CBC and CMAC calculated
+        // independently with the OpenSSL CLI for SELECT EF.COM, SSC 1 / 2.
+        let expectedSelect = Data(hexRepToBin("871101a8e46319844b5f58b9a0006510ea96398e08494ffd2cb5bbfd0f"))
+        let protectedReply = Data(hexRepToBin("990290008e08fe4b29fc02b6e32f"))
+        let terminalPublic = try vector.bytes("mappingPublic")
+        let transport = LifecycleTransport { command, _ in
+            switch command.instructionCode {
+            case 0x22:
+                XCTAssertEqual(command.p1Parameter, 0x41)
+                XCTAssertEqual(command.p2Parameter, 0xA4)
+                XCTAssertTrue(command.data == Data(hexRepToBin("800a04007f00070202030102840100")))
+            case 0x86:
+                let fields = try unwrapDO(tag: 0x7C, wrappedData: Array(command.data ?? Data()))
+                XCTAssertTrue(try unwrapDO(tag: 0x80, wrappedData: fields) == terminalPublic)
+            case 0xA4:
+                XCTAssertEqual(command.instructionClass, 0x0C)
+                XCTAssertEqual(command.p1Parameter, 2)
+                XCTAssertEqual(command.p2Parameter, 12)
+                XCTAssertTrue(command.data == expectedSelect, "Independent protected SELECT mismatch")
+                return (protectedReply, 0x90, 0)
+            default:
+                throw VectorError.invalidFixture
+            }
+            return (Data(), 0x90, 0)
+        }
+        let tag = TagReader(transport: transport)
+        let handler = FixedDHChipAuthenticationHandler()
+        handler.tagReader = tag
+        handler.isChipAuthenticationSupported = true
+        handler.chipAuthInfos = [0: ChipAuthenticationInfo(oid: SecurityInfo.ID_CA_DH_AES_CBC_CMAC_128_OID,
+                                                          version: 1, keyId: 0)]
+        handler.chipAuthPublicKeyInfos = [ChipAuthenticationPublicKeyInfo(oid: SecurityInfo.ID_PK_DH_OID,
+                                                                         pubKey: chip, keyId: 0, ownsPublicKey: false)]
+        let reader = PassportReader()
+        reader.configureLifecycleForTesting(tagReader: tag)
+        let scan = try XCTUnwrap(reader.beginScanIfPossible())
+        try await reader.authenticateChip(tagReader: tag, scanID: scan) { try await handler.doChipAuthentication() }
+        XCTAssertEqual(transport.commands, [0x22, 0x86, 0xA4])
+        reader.failActiveScan(error: .UserCanceled, scanID: scan)
+        XCTAssertEqual(reader.lastDiagnosticSnapshot?.verification.chipAuthentication.status, .succeeded)
+        XCTAssertNil(tag.secureMessaging)
+    }
+
     func testCASelectsStrongestAdvertisedCipherForTheSameKey() async throws {
         try await runCA(oid: "0.4.0.127.0.7.2.2.3.2.4", parameter: 13, alternatives: true)
     }
@@ -131,5 +182,14 @@ final class ChipAuthenticationConversationTests: XCTestCase {
         XCTAssertNil(tag.secureMessaging)
         dg14.removeSensitiveDataForPrivacy()
         XCTAssertTrue(dg14.securityInfos.isEmpty)
+    }
+}
+
+@MainActor
+private final class FixedDHChipAuthenticationHandler: ChipAuthenticationHandler {
+    override func createEphemeralKey(from parameters: OpaquePointer) throws -> OpaquePointer {
+        let vector = try ICAOVector("dh")
+        return try importVectorKey(parameters: parameters, privateBytes: vector.bytes("mappingPrivate"),
+                                   publicBytes: vector.bytes("mappingPublic"), isDH: true)
     }
 }
